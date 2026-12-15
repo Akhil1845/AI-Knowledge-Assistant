@@ -1,0 +1,16 @@
+
+# Ignore virtual environment
+.venv/
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+
+# Ignore private PDF documents
+Documents/
+
+# Ignore ChromaDB database
+chroma_db/
+
+# Ignore environment variables
+.env
