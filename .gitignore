@@ -1,6 +1,7 @@
 
 # Ignore virtual environment
 .venv/
+venv/
 
 # Ignore Python cache
 __pycache__/
@@ -9,8 +10,10 @@ __pycache__/
 # Ignore private PDF documents
 Documents/
 
-# Ignore ChromaDB database
+# Ignore ChromaDB database and backups
 chroma_db/
+chroma_db_backup/
+chroma_db - Copy/
 
 # Ignore environment variables
 .env
