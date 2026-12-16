@@ -7,6 +7,7 @@ import hashlib
 
 from text_chunker import split_text
 from document_summarizer import summarize_document
+from question_generator import generate_questions
 
 
 # -------------------------------
@@ -19,7 +20,11 @@ st.set_page_config(
     layout="wide"
 )
 
-# Store chat history
+
+# -------------------------------
+# Session state
+# -------------------------------
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -28,6 +33,21 @@ if "summary_result" not in st.session_state:
 
 if "summary_document" not in st.session_state:
     st.session_state.summary_document = None
+
+if "questions_result" not in st.session_state:
+    st.session_state.questions_result = None
+
+if "questions_document" not in st.session_state:
+    st.session_state.questions_document = None
+
+
+# -------------------------------
+# Clear chat when document changes
+# -------------------------------
+
+def clear_chat():
+
+    st.session_state.messages = []
 
 
 # -------------------------------
@@ -38,7 +58,7 @@ st.title("📚 Personal AI Knowledge Assistant")
 
 st.write(
     "Ask questions, summarize documents, "
-    "and explore your personal knowledge."
+    "generate questions, and explore your personal knowledge."
 )
 
 
@@ -59,7 +79,30 @@ collection = client.get_or_create_collection(
 # Generate document ID
 # -------------------------------
 
-def generate_document_id(file_name, file_type):
+def generate_document_id(file_name, file_type, file_content):
+
+    content_hash = hashlib.sha256(
+        file_content
+    ).hexdigest()
+
+    unique_text = (
+        file_type + ":" +
+        file_name + ":" +
+        content_hash
+    )
+
+    document_id = hashlib.sha256(
+        unique_text.encode("utf-8")
+    ).hexdigest()
+
+    return document_id
+
+
+# -------------------------------
+# Generate old document ID
+# -------------------------------
+
+def generate_old_document_id(file_name, file_type):
 
     unique_text = file_type + ":" + file_name
 
@@ -76,8 +119,14 @@ def generate_document_id(file_name, file_type):
 
 def migrate_old_records():
 
+    total_records = collection.count()
+
+    if total_records == 0:
+        return
+
     data = collection.get(
-        include=["metadatas"]
+        include=["metadatas"],
+        limit=total_records
     )
 
     ids = data["ids"]
@@ -98,10 +147,14 @@ def migrate_old_records():
             else:
                 file_type = "PDF"
 
-        document_id = generate_document_id(
-            file_name,
-            file_type
-        )
+        document_id = metadata.get("document_id")
+
+        if not document_id:
+
+            document_id = generate_old_document_id(
+                file_name,
+                file_type
+            )
 
         updated_metadata = {
             "file_name": file_name,
@@ -162,11 +215,16 @@ if st.sidebar.button("Process Documents"):
 
                 processed_count = 0
 
+                # -------------------------------
                 # Process PDF files
+                # -------------------------------
+
                 for uploaded_file in uploaded_files:
 
+                    file_content = uploaded_file.getvalue()
+
                     document = pymupdf.open(
-                        stream=uploaded_file.getvalue(),
+                        stream=file_content,
                         filetype="pdf"
                     )
 
@@ -192,7 +250,8 @@ if st.sidebar.button("Process Documents"):
 
                     document_id = generate_document_id(
                         file_name,
-                        file_type
+                        file_type,
+                        file_content
                     )
 
                     embeddings = []
@@ -244,10 +303,21 @@ if st.sidebar.button("Process Documents"):
 
                         processed_count += 1
 
+                    else:
+
+                        st.sidebar.warning(
+                            file_name + " contains no extractable text."
+                        )
+
+                # -------------------------------
                 # Process TXT and Markdown files
+                # -------------------------------
+
                 for uploaded_note in uploaded_notes:
 
-                    text = uploaded_note.getvalue().decode(
+                    file_content = uploaded_note.getvalue()
+
+                    text = file_content.decode(
                         "utf-8",
                         errors="replace"
                     )
@@ -259,7 +329,8 @@ if st.sidebar.button("Process Documents"):
 
                     document_id = generate_document_id(
                         file_name,
-                        file_type
+                        file_type,
+                        file_content
                     )
 
                     embeddings = []
@@ -308,12 +379,26 @@ if st.sidebar.button("Process Documents"):
 
                         processed_count += 1
 
+                    else:
+
+                        st.sidebar.warning(
+                            file_name + " is empty."
+                        )
+
             st.sidebar.success(
                 str(processed_count)
                 + " document(s) processed successfully!"
             )
 
             st.session_state.summary_result = None
+            st.session_state.summary_document = None
+
+            st.session_state.questions_result = None
+            st.session_state.questions_document = None
+
+            st.session_state.messages = []
+
+            st.rerun()
 
         except Exception as error:
 
@@ -336,15 +421,21 @@ st.sidebar.divider()
 
 st.sidebar.subheader("📚 Document Library")
 
+total_records = collection.count()
+
 stored_data = collection.get(
-    include=["metadatas"]
+    include=["metadatas"],
+    limit=total_records
 )
 
 document_library = {}
 
 for metadata in stored_data["metadatas"]:
 
-    document_id = metadata["document_id"]
+    document_id = metadata.get("document_id")
+
+    if not document_id:
+        continue
 
     if document_id not in document_library:
 
@@ -388,6 +479,13 @@ if document_library:
                 st.session_state.summary_document = None
                 st.session_state.summary_result = None
 
+            if st.session_state.questions_document == document_id:
+
+                st.session_state.questions_document = None
+                st.session_state.questions_result = None
+
+            st.session_state.messages = []
+
             st.sidebar.success(
                 details["file_name"] + " deleted!"
             )
@@ -426,7 +524,9 @@ if document_library:
         options=list(document_library.keys()),
 
         format_func=lambda document_id:
-            document_library[document_id]["file_name"]
+            document_library[document_id]["file_name"],
+
+        key="summary_document_select"
     )
 
     if st.button("Summarize Document"):
@@ -451,7 +551,7 @@ if document_library:
 
     if (
         st.session_state.summary_result
-        and st.session_state.summary_document in document_library
+        and st.session_state.summary_document == selected_document
     ):
 
         st.subheader("Generated Summary")
@@ -460,11 +560,16 @@ if document_library:
             st.session_state.summary_result
         )
 
+        st.download_button(
+            label="📥 Download Summary",
+            data=st.session_state.summary_result,
+            file_name="document_summary.txt",
+            mime="text/plain"
+        )
+
         st.caption(
             "Document: "
-            + document_library[
-                st.session_state.summary_document
-            ]["file_name"]
+            + document_library[selected_document]["file_name"]
         )
 
 else:
@@ -475,12 +580,113 @@ else:
 
 
 # -------------------------------
-# Chat History Controls
+# Question Generation
+# -------------------------------
+
+st.divider()
+
+st.header("📝 Question Generation")
+
+if document_library:
+
+    selected_question_document = st.selectbox(
+        "Select a document to generate questions",
+
+        options=list(document_library.keys()),
+
+        format_func=lambda document_id:
+            document_library[document_id]["file_name"],
+
+        key="question_document_select"
+    )
+
+    if st.button("Generate Questions"):
+
+        with st.spinner("Generating questions using Llama..."):
+
+            try:
+
+                questions = generate_questions(
+                    selected_question_document
+                )
+
+                st.session_state.questions_result = questions
+
+                st.session_state.questions_document = (
+                    selected_question_document
+                )
+
+            except Exception as error:
+
+                st.error(
+                    "Question generation failed: " + str(error)
+                )
+
+    if (
+        st.session_state.questions_result
+        and st.session_state.questions_document == selected_question_document
+    ):
+
+        st.subheader("Generated Questions")
+
+        st.markdown(
+            st.session_state.questions_result
+        )
+
+        st.download_button(
+            label="📥 Download Questions",
+            data=st.session_state.questions_result,
+            file_name="generated_questions.txt",
+            mime="text/plain"
+        )
+
+        st.caption(
+            "Document: "
+            + document_library[selected_question_document]["file_name"]
+        )
+
+else:
+
+    st.info(
+        "Upload and process a document to generate questions."
+    )
+
+
+# -------------------------------
+# Chat - Document Selection
 # -------------------------------
 
 st.divider()
 
 st.header("💬 Ask Questions")
+
+if document_library:
+
+    chat_options = ["All Documents"] + list(document_library.keys())
+
+    selected_chat_document = st.selectbox(
+        "📄 Chat with Document",
+
+        options=chat_options,
+
+        format_func=lambda document_id:
+            "All Documents"
+            if document_id == "All Documents"
+            else document_library[document_id]["file_name"],
+
+        key="chat_document_select",
+
+        on_change=clear_chat
+    )
+
+else:
+
+    selected_chat_document = None
+
+
+# -------------------------------
+# Chat History Controls
+# -------------------------------
 
 col1, col2 = st.columns([5, 1])
 
@@ -533,7 +739,6 @@ if question:
 
     else:
 
-        # Store user question
         st.session_state.messages.append({
             "role": "user",
             "content": question
@@ -552,6 +757,7 @@ if question:
                 try:
 
                     # Generate question embedding
+
                     response = ollama.embed(
                         model="nomic-embed-text",
                         input=question
@@ -559,36 +765,70 @@ if question:
 
                     question_embedding = response["embeddings"][0]
 
+                    # Prepare document filter
+
+                    query_filter = None
+
+                    if selected_chat_document != "All Documents":
+
+                        query_filter = {
+                            "document_id": selected_chat_document
+                        }
+
                     # Search relevant chunks
+                    # No filtered collection.count() is needed.
+
+                    query_arguments = {
+                        "query_embeddings": [question_embedding],
+                        "n_results": min(3, collection.count())
+                    }
+
+                    if query_filter:
+
+                        query_arguments["where"] = query_filter
+
                     results = collection.query(
-                        query_embeddings=[question_embedding],
-                        n_results=min(3, collection.count())
+                        **query_arguments
                     )
 
-                    # Combine retrieved text
-                    context = ""
+                    retrieved_documents = results["documents"][0]
+                    retrieved_metadatas = results["metadatas"][0]
 
-                    for i in range(len(results["documents"][0])):
+                    if not retrieved_documents:
 
-                        context += (
-                            results["documents"][0][i]
-                            + "\n\n"
+                        answer_text = (
+                            "I could not find relevant information "
+                            "in the selected document."
                         )
 
-                    # Build conversation history
-                    chat_history = ""
+                        source_list = []
 
-                    for message in st.session_state.messages[:-1]:
+                    else:
 
-                        chat_history += (
-                            message["role"]
-                            + ": "
-                            + message["content"]
-                            + "\n"
-                        )
+                        # Combine retrieved text
 
-                    # Prepare prompt
-                    prompt = f"""
+                        context = ""
+
+                        for retrieved_text in retrieved_documents:
+
+                            context += retrieved_text + "\n\n"
+
+                        # Build conversation history
+
+                        chat_history = ""
+
+                        for message in st.session_state.messages[:-1]:
+
+                            chat_history += (
+                                message["role"]
+                                + ": "
+                                + message["content"]
+                                + "\n"
+                            )
+
+                        # Prepare prompt
+
+                        prompt = f"""
 You are a personal document-based AI assistant.
 
 Answer the user's latest question using ONLY
@@ -617,48 +857,51 @@ Latest question:
 Answer:
 """
 
-                    # Generate answer using Llama
-                    answer = ollama.chat(
-                        model="llama3.2:3b",
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": prompt
+                        # Generate answer using Llama
+
+                        answer = ollama.chat(
+                            model="llama3.2:3b",
+                            messages=[
+                                {
+                                    "role": "user",
+                                    "content": prompt
+                                }
+                            ],
+                            options={
+                                "num_predict": 300,
+                                "temperature": 0.2
                             }
-                        ],
-                        options={
-                            "num_predict": 200,
-                            "temperature": 0.2
-                        }
-                    )
+                        )
 
-                    answer_text = answer["message"]["content"]
+                        answer_text = answer["message"]["content"]
 
-                    # Collect sources
-                    sources = set()
+                        # Collect sources
 
-                    for metadata in results["metadatas"][0]:
+                        sources = set()
 
-                        if metadata["file_type"] == "PDF":
+                        for metadata in retrieved_metadatas:
 
-                            source = (
-                                metadata["file_name"]
-                                + " - Page "
-                                + str(metadata["page_number"])
-                            )
+                            if metadata["file_type"] == "PDF":
 
-                        else:
+                                source = (
+                                    metadata["file_name"]
+                                    + " - Page "
+                                    + str(metadata["page_number"])
+                                )
 
-                            source = (
-                                metadata["file_name"]
-                                + " - Personal Note"
-                            )
+                            else:
 
-                        sources.add(source)
+                                source = (
+                                    metadata["file_name"]
+                                    + " - Personal Note"
+                                )
 
-                    source_list = sorted(sources)
+                            sources.add(source)
+
+                        source_list = sorted(sources)
 
                     # Display answer
+
                     st.write(answer_text)
 
                     if source_list:
@@ -670,6 +913,7 @@ Answer:
                                 st.write(source)
 
                     # Save assistant answer
+
                     st.session_state.messages.append({
                         "role": "assistant",
                         "content": answer_text,
