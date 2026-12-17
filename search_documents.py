@@ -23,7 +23,7 @@ question_embedding = response["embeddings"][0]
 # Search for relevant chunks
 results = collection.query(
     query_embeddings=[question_embedding],
-    n_results=3
+    n_results=5
 )
 
 # Display results

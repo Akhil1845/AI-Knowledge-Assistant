@@ -6,17 +6,25 @@ from pdf_reader import read_pdfs
 # Connect to ChromaDB
 client = chromadb.PersistentClient(path="chroma_db")
 
-# Create a collection
-collection = client.get_or_create_collection(
+# Delete the old collection if it exists
+try:
+    client.delete_collection(name="my_knowledge")
+    print("Old collection deleted.")
+
+except Exception:
+    print("No existing collection found.")
+
+# Create a fresh collection
+collection = client.create_collection(
     name="my_knowledge"
 )
 
-# Read PDF chunks
+# Read PDF chunks using improved chunking
 all_chunks = read_pdfs()
 
 print("Total chunks:", len(all_chunks))
 
-# Store each chunk in ChromaDB
+# Generate embeddings and store chunks
 for i, chunk in enumerate(all_chunks):
 
     response = ollama.embed(
@@ -35,6 +43,9 @@ for i, chunk in enumerate(all_chunks):
             "page_number": chunk["page_number"]
         }]
     )
+
+    if (i + 1) % 25 == 0:
+        print("Processed:", i + 1, "chunks")
 
 print("\nData stored successfully!")
 

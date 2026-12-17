@@ -42,11 +42,10 @@ if "questions_document" not in st.session_state:
 
 
 # -------------------------------
-# Clear chat when document changes
+# Clear chat
 # -------------------------------
 
 def clear_chat():
-
     st.session_state.messages = []
 
 
@@ -136,7 +135,7 @@ def migrate_old_records():
 
     for metadata in metadatas:
 
-        file_name = metadata["file_name"]
+        file_name = metadata.get("file_name", "Unknown")
 
         file_type = metadata.get("file_type")
 
@@ -172,6 +171,8 @@ def migrate_old_records():
             metadatas=updated_metadatas
         )
 
+
+# Run migration
 
 migrate_old_records()
 
@@ -520,12 +521,9 @@ if document_library:
 
     selected_document = st.selectbox(
         "Select a document to summarize",
-
         options=list(document_library.keys()),
-
         format_func=lambda document_id:
             document_library[document_id]["file_name"],
-
         key="summary_document_select"
     )
 
@@ -591,12 +589,9 @@ if document_library:
 
     selected_question_document = st.selectbox(
         "Select a document to generate questions",
-
         options=list(document_library.keys()),
-
         format_func=lambda document_id:
             document_library[document_id]["file_name"],
-
         key="question_document_select"
     )
 
@@ -666,16 +661,12 @@ if document_library:
 
     selected_chat_document = st.selectbox(
         "📄 Chat with Document",
-
         options=chat_options,
-
         format_func=lambda document_id:
             "All Documents"
             if document_id == "All Documents"
             else document_library[document_id]["file_name"],
-
         key="chat_document_select",
-
         on_change=clear_chat
     )
 
@@ -717,7 +708,11 @@ for message in st.session_state.messages:
 
                     for source in message["sources"]:
 
-                        st.write(source)
+                        st.write(
+                            source["source"]
+                            + " | Distance: "
+                            + str(source["distance"])
+                        )
 
 
 # -------------------------------
@@ -728,6 +723,10 @@ question = st.chat_input(
     "Ask a question about your documents..."
 )
 
+
+# -------------------------------
+# Process user question
+# -------------------------------
 
 if question:
 
@@ -756,7 +755,9 @@ if question:
 
                 try:
 
+                    # -------------------------------
                     # Generate question embedding
+                    # -------------------------------
 
                     response = ollama.embed(
                         model="nomic-embed-text",
@@ -765,7 +766,10 @@ if question:
 
                     question_embedding = response["embeddings"][0]
 
+
+                    # -------------------------------
                     # Prepare document filter
+                    # -------------------------------
 
                     query_filter = None
 
@@ -775,12 +779,14 @@ if question:
                             "document_id": selected_chat_document
                         }
 
+
+                    # -------------------------------
                     # Search relevant chunks
-                    # No filtered collection.count() is needed.
+                    # -------------------------------
 
                     query_arguments = {
                         "query_embeddings": [question_embedding],
-                        "n_results": min(3, collection.count())
+                        "n_results": min(5, collection.count())
                     }
 
                     if query_filter:
@@ -791,8 +797,106 @@ if question:
                         **query_arguments
                     )
 
-                    retrieved_documents = results["documents"][0]
-                    retrieved_metadatas = results["metadatas"][0]
+
+                    # -------------------------------
+                    # Retrieve documents, metadata
+                    # and distances
+                    # -------------------------------
+
+                    retrieved_documents = results["documents"][0] or []
+
+                    retrieved_metadatas = results["metadatas"][0] or []
+
+                    retrieved_distances = results["distances"][0] or []
+
+
+                    # -------------------------------
+                    # Remove exact and fully
+                    # overlapping chunks
+                    # -------------------------------
+
+                    unique_documents = []
+                    unique_metadatas = []
+                    unique_distances = []
+
+                    normalized_documents = []
+
+                    # Normalize retrieved text for comparison
+
+                    for retrieved_text in retrieved_documents:
+
+                        clean_text = " ".join(
+                            retrieved_text.lower().split()
+                        )
+
+                        normalized_documents.append(clean_text)
+
+
+                    # Check each chunk
+
+                    for i, retrieved_text in enumerate(retrieved_documents):
+
+                        clean_text = normalized_documents[i]
+
+                        if clean_text == "":
+                            continue
+
+                        duplicate = False
+
+                        for j, other_text in enumerate(normalized_documents):
+
+                            if i == j:
+                                continue
+
+                            # Skip a shorter chunk if its complete
+                            # text is already present in a longer chunk.
+
+                            if len(clean_text) < len(other_text):
+
+                                if clean_text in other_text:
+
+                                    duplicate = True
+                                    break
+
+
+                        # Keep only non-duplicate chunks
+
+                        if not duplicate:
+
+                            unique_documents.append(
+                                retrieved_text.strip()
+                            )
+
+                            unique_metadatas.append(
+                                retrieved_metadatas[i]
+                            )
+
+                            unique_distances.append(
+                                retrieved_distances[i]
+                            )
+
+
+                    # Update retrieved results
+
+                    retrieved_documents = unique_documents
+
+                    retrieved_metadatas = unique_metadatas
+
+                    retrieved_distances = unique_distances
+
+
+                    # -------------------------------
+                    # Prepare source and debug lists
+                    # -------------------------------
+
+                    source_list = []
+
+                    debug_chunks = []
+
+
+                    # -------------------------------
+                    # Check retrieved results
+                    # -------------------------------
 
                     if not retrieved_documents:
 
@@ -801,19 +905,76 @@ if question:
                             "in the selected document."
                         )
 
-                        source_list = []
-
                     else:
 
-                        # Combine retrieved text
+                        # -------------------------------
+                        # Build document context
+                        # -------------------------------
 
-                        context = ""
+                        context_parts = []
 
-                        for retrieved_text in retrieved_documents:
+                        for i, retrieved_text in enumerate(retrieved_documents):
 
-                            context += retrieved_text + "\n\n"
+                            metadata = retrieved_metadatas[i]
 
+                            file_name = metadata.get(
+                                "file_name",
+                                "Unknown file"
+                            )
+
+                            file_type = metadata.get(
+                                "file_type",
+                                "PDF"
+                            )
+
+                            page_number = metadata.get(
+                                "page_number",
+                                0
+                            )
+
+                            if file_type == "PDF":
+
+                                source = (
+                                    file_name
+                                    + " - Page "
+                                    + str(page_number)
+                                )
+
+                            else:
+
+                                source = (
+                                    file_name
+                                    + " - Personal Note"
+                                )
+
+
+                            context_parts.append(
+                                "SOURCE: "
+                                + source
+                                + "\nCONTENT:\n"
+                                + retrieved_text
+                            )
+
+                            distance = retrieved_distances[i]
+
+                            source_list.append({
+                                "source": source,
+                                "distance": round(distance, 4)
+                            })
+
+                            debug_chunks.append({
+                                "source": source,
+                                "distance": round(distance, 4),
+                                "text": retrieved_text
+                            })
+
+
+                        context = "\n\n".join(context_parts)
+
+
+                        # -------------------------------
                         # Build conversation history
+                        # -------------------------------
 
                         chat_history = ""
 
@@ -826,38 +987,55 @@ if question:
                                 + "\n"
                             )
 
-                        # Prepare prompt
+
+                        # -------------------------------
+                        # Prepare improved prompt
+                        # -------------------------------
 
                         prompt = f"""
 You are a personal document-based AI assistant.
 
-Answer the user's latest question using ONLY
-the provided document context.
+Answer the latest question using ONLY the document context below.
 
-Rules:
+Important rules:
+
 1. Do not use outside knowledge.
-2. Do not invent information.
-3. If the answer is unavailable in the documents,
+2. Do not invent facts or examples.
+3. Read the source text carefully before answering.
+4. If the context contains a comparison, keep each fact
+   under its correct heading or category.
+5. Never move a value from one category to another.
+6. Do not combine separate statements into a new claim.
+7. If two passages contradict each other, explain that
+   the provided passages are inconsistent.
+8. If the context does not contain enough information,
    clearly say so.
-4. Give simple and concise answers.
-5. Use conversation history to understand follow-up
-   questions, but use document context to answer.
-6. Do not treat previous assistant answers as facts
-   unless supported by the current document context.
+9. Give simple and concise answers.
+10. Use conversation history only to understand follow-up
+    questions.
+11. Previous assistant answers are not evidence.
+12. Do not claim a source says something unless it
+    appears in the document context.
 
 Previous conversation:
+
 {chat_history}
 
 Document context:
+
 {context}
 
 Latest question:
+
 {question}
 
-Answer:
+Answer using only the document context:
 """
 
+
+                        # -------------------------------
                         # Generate answer using Llama
+                        # -------------------------------
 
                         answer = ollama.chat(
                             model="llama3.2:3b",
@@ -868,57 +1046,86 @@ Answer:
                                 }
                             ],
                             options={
-                                "num_predict": 300,
-                                "temperature": 0.2
+                                "num_predict": 400,
+                                "temperature": 0.1
                             }
                         )
 
                         answer_text = answer["message"]["content"]
 
-                        # Collect sources
 
-                        sources = set()
-
-                        for metadata in retrieved_metadatas:
-
-                            if metadata["file_type"] == "PDF":
-
-                                source = (
-                                    metadata["file_name"]
-                                    + " - Page "
-                                    + str(metadata["page_number"])
-                                )
-
-                            else:
-
-                                source = (
-                                    metadata["file_name"]
-                                    + " - Personal Note"
-                                )
-
-                            sources.add(source)
-
-                        source_list = sorted(sources)
-
+                    # -------------------------------
                     # Display answer
+                    # -------------------------------
 
                     st.write(answer_text)
 
+
+                    # -------------------------------
+                    # Display sources and distances
+                    # -------------------------------
+
                     if source_list:
 
-                        with st.expander("📄 Sources"):
+                        with st.expander(
+                            "📄 Sources and Similarity Distances"
+                        ):
 
                             for source in source_list:
 
-                                st.write(source)
+                                st.write(
+                                    source["source"]
+                                    + " | Distance: "
+                                    + str(source["distance"])
+                                )
 
-                    # Save assistant answer
+                        st.caption(
+                            "Lower distance means a closer match. "
+                            "Distance is not a confidence percentage."
+                        )
+
+
+                    # -------------------------------
+                    # Display retrieved context
+                    # for debugging
+                    # -------------------------------
+
+                    if debug_chunks:
+
+                        with st.expander(
+                            "🔍 Retrieved context (debug)"
+                        ):
+
+                            for i, chunk in enumerate(debug_chunks):
+
+                                st.markdown(
+                                    "**Chunk "
+                                    + str(i + 1)
+                                    + " — "
+                                    + chunk["source"]
+                                    + "**"
+                                )
+
+                                st.caption(
+                                    "Distance: "
+                                    + str(chunk["distance"])
+                                )
+
+                                st.write(chunk["text"])
+
+                                st.divider()
+
+
+                    # -------------------------------
+                    # Save assistant answer and sources
+                    # -------------------------------
 
                     st.session_state.messages.append({
                         "role": "assistant",
                         "content": answer_text,
                         "sources": source_list
                     })
+
 
                 except Exception as error:
 
